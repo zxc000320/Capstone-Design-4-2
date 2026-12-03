@@ -54,11 +54,18 @@ TYPE_PRIORITY: dict[EntityType, int] = {
 #: 이 값 미만의 자체 신뢰도는 '약한 후보'로 보고 방증 상한을 제한한다.
 WEAK_BASE = 0.55
 
-#: 자체 근거가 이 값에 못 미치는 후보는 웬만한 방증으로는 보강하지 않는다.
-CORROB_MIN_FOR_WEAK = 0.50
+#: 자체 근거가 이 값에 못 미치는 후보는 방증으로 보강하지 않는다.
+#: 성씨+2음절(0.40)은 한국어 이름의 표준 형태라 보강 대상으로 남기고,
+#: 2음절 후보(0.34)는 일반명사와 겹칠 확률이 높아 제외된다.
+CORROB_MIN_FOR_WEAK = 0.40
 
-#: 위 문턱을 예외적으로 넘길 수 있는 방증의 민감도(고유식별정보 수준).
+#: 위 문턱과 거리 제한을 모두 면제받는 방증의 민감도(고유식별정보 수준).
 STRONG_WITNESS_SENS = 3
+
+#: 근거가 약한 후보는 방증이 바로 옆에 붙어 있을 때만 인정한다.
+#: '김철수 010-1234-5678'처럼 붙어 있는 것이 연락처 기록의 형태이고,
+#: 한 문단 건너 전화번호가 있다는 것은 이름의 근거가 되지 못한다.
+WEAK_MAX_DIST = 15
 
 #: 문서 단위 일관성 전파 대상 유형.
 PROPAGATE_TYPES = (EntityType.PERSON, EntityType.ADDRESS, EntityType.ORG)
@@ -91,14 +98,19 @@ def corroborate(entities: list[Entity]) -> list[Entity]:
                     continue
                 if witness.confidence < 0.60:
                     continue  # 불확실한 방증은 근거로 쓰지 않는다
-                # 근거가 약한 후보는 민감도가 높고 형식 검증까지 통과한
-                # 방증(주민등록번호 등)에 한해서만 보강한다. 전화번호가
-                # 옆에 있다는 사실만으로 은행명이 사람 이름이 되어서는 안 된다.
-                if (target.confidence < CORROB_MIN_FOR_WEAK
-                        and not (witness.validated
-                                 and witness.sensitivity >= STRONG_WITNESS_SENS)):
+                # 고유식별정보처럼 민감도가 높고 형식 검증까지 통과한 방증은
+                # 문턱과 거리 제한을 모두 면제한다.
+                strong = (witness.validated
+                          and witness.sensitivity >= STRONG_WITNESS_SENS)
+                # 그 밖의 방증은 후보가 최소한 이름의 형태를 갖췄을 때만
+                # 쓴다. 전화번호가 옆에 있다는 사실만으로 2음절 은행명이
+                # 사람 이름이 되어서는 안 된다.
+                if target.confidence < CORROB_MIN_FOR_WEAK and not strong:
                     continue
-                if _distance(target, witness) <= max_dist:
+                limit = max_dist
+                if target.confidence < WEAK_BASE and not strong:
+                    limit = min(max_dist, WEAK_MAX_DIST)
+                if _distance(target, witness) <= limit:
                     gain = bonus * (1.0 if witness.validated else 0.7)
                     # 방증은 '애매한 후보를 확신으로 바꾸는' 장치가 아니다.
                     # 자체 근거가 약한 후보는 보강을 받아도 검토 등급을
