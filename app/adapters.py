@@ -26,6 +26,8 @@ if ROOT_DIR not in sys.path:
 # 팀원 파일 옆에 __pycache__ 폴더가 생기지 않게
 sys.dont_write_bytecode = True
 
+import re  # noqa: E402
+
 import regex_detector  # noqa: E402
 import masking  # noqa: E402
 from backup_history.history_manager import record_history, get_history, LOG_FILE  # noqa: E402
@@ -68,6 +70,18 @@ def detect_regex(segments):
 # 이 프로그램에는 사람이 확인하는 화면이 없으므로, 놓치는 것보다 더 가리는 쪽을 택해 둘 다 마스킹한다.
 NER_MASK_DECISIONS = ("자동처리", "검토필요")
 
+# 이나연님 결과 중 넘기지 않을 종류. 기관명(ORG)은 이나연님 코드에서도 민감도 0(개인정보 아님)이고,
+# 가리면 "한국은행", "고객센터" 같은 일반 명칭까지 지워져 문서가 망가진다.
+NER_EXCLUDE_TYPES = ("ORG",)
+
+# 이름 후보와 옆 번호 사이에 이 말이 있으면, 그 번호는 라벨의 것이지 이름 후보의 근거가 아니다.
+# 예) "하이픈 없는 주민번호: 950505…" → '하이픈'은 이름이 아님 / "김철수 010-…" → 이름
+_LABEL_BETWEEN = re.compile(
+    r"주민|등록번호|외국인|전화|연락처|휴대|핸드폰|번호|계좌|카드|이메일|메일|주소|IP|생년|[:：]")
+
+# 이름 판단 근거가 '성씨 사전 일치'와 '옆 번호(교차)'뿐인 약한 후보인지
+_WEAK_EVIDENCE = ("사전:성씨", "교차:")
+
 # 이나연님 EntityType 이름 → 파이프라인 이름
 NER_TO_PIPELINE = {
     "PERSON": "NAME",
@@ -83,6 +97,23 @@ PIPELINE_TO_NER_WITNESS = {
 }
 
 _ner_engine = None
+
+
+def _only_label_witness(entity, text, witnesses):
+    """약한 이름 후보가 옆 번호 덕분에 올라왔는데, 그 번호와 후보 사이에 라벨이 끼어 있으면 True.
+
+    이나연님 판정 규칙(fusion)은 그대로 두고, 연결 쪽에서 '그 번호가 정말 이 이름의 것인지'만 확인한다.
+    """
+    if not all(ev.startswith(_WEAK_EVIDENCE) for ev in entity.evidence):
+        return False          # 호칭·직함·라벨 등 다른 근거가 있으면 그대로 둔다
+    near = [w for w in witnesses if abs(w.start - entity.end) <= 40 or abs(entity.start - w.end) <= 40]
+    if not near:
+        return False
+    for w in near:
+        between = text[entity.end:w.start] if w.start >= entity.end else text[w.end:entity.start]
+        if not _LABEL_BETWEEN.search(between):
+            return False      # 라벨 없이 바로 이어진 번호가 하나라도 있으면 이름의 근거로 인정
+    return True
 
 
 def _get_ner_engine():
@@ -118,6 +149,7 @@ def detect_ner(segments, regex_entities=()):
                 start=e["start"], end=e["end"], text=e["text"], etype=EntityType[name],
                 confidence=0.9, engines={"regex"}))
 
+    seg_text = {seg["seg_id"]: seg["text"] for seg in segments}
     pools, ner_ids = {}, set()
     for seg in segments:
         found = engine.detect(seg["text"])
@@ -132,6 +164,11 @@ def detect_ner(segments, regex_entities=()):
     for seg_id, pool in pools.items():
         for x in resolve_overlaps(pool):
             if id(x) not in ner_ids or decide(x, cfg).value not in NER_MASK_DECISIONS:
+                continue
+            if x.etype.name in NER_EXCLUDE_TYPES:
+                continue
+            if x.etype.name == "PERSON" and _only_label_witness(x, seg_text[seg_id],
+                                                                witnesses_by_seg.get(seg_id, [])):
                 continue
             entities.append({
                 "seg_id": seg_id,
@@ -162,9 +199,25 @@ def apply_masking(segments, entities):
     new_segments = []
     for seg in segments:
         results = by_seg.get(seg["seg_id"])
-        text = masking.apply_masking(seg["text"], results) if results else seg["text"]
+        text = seg["text"]
+        # 뒤에서부터 하나씩 바꿔야 앞쪽 위치가 밀리지 않는다
+        for r in sorted(results or [], key=lambda r: r["start"], reverse=True):
+            masked = masking.apply_masking(r["value"], [{**r, "start": 0, "end": len(r["value"])}])
+            text = text[:r["start"]] + _keep_separators(r["value"], masked) + text[r["end"]:]
         new_segments.append({**seg, "text": text})
     return new_segments
+
+
+def _keep_separators(original, masked):
+    """마스킹 결과에서 원래 있던 띄어쓰기·하이픈이 빠졌으면 같은 자리에 다시 넣는다.
+    예) "4321 8765 2109 6543" → 모듈 결과 "43218765****6543" → "4321 8765 **** 6543"
+    글자 수가 딱 맞을 때만 복원하고, 아니면 모듈 결과를 그대로 쓴다."""
+    seps = " -"
+    core = [c for c in original if c not in seps]
+    if masked == original or len(masked) != len(core) or any(c in seps for c in masked):
+        return masked
+    chars = iter(masked)
+    return "".join(c if c in seps else next(chars) for c in original)
 
 
 def save_history(input_path, output_path, detection_count, check_only, status, error=None):

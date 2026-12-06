@@ -5,13 +5,16 @@ def mask_rrn(rrn_str: str) -> str:
     pattern_with_sep = r'(?<!\d)(\d{6})([-_ ]?)([1-8])\d{6}(?!\d)'
     return re.sub(pattern_with_sep, r'\1\2\3******', rrn_str)
 
-# 2. 전화번호 마스킹 (국번 뒤 4자리 마스킹)
+# 2. 전화번호 마스킹 (ISMS-P 3.2.3 표시제한: 가운데 국번 마스킹, 예: 010-****-1234)
 def mask_phone(phone_str: str) -> str:
-    if '-' in phone_str:
-        parts = phone_str.rsplit('-', 1)
-        return parts[0] + '-' + '*' * len(parts[1])
-    if len(phone_str) >= 4:
-        return phone_str[:-4] + '****'
+    parts = re.split(r'([- ])', phone_str)
+    if len(parts) == 5:                      # 010-1234-5678 / 02 123 4567
+        parts[2] = '*' * len(parts[2])
+        return ''.join(parts)
+    digits = re.sub(r'\D', '', phone_str)
+    if len(digits) >= 9:                     # 01012345678 / 0212345678
+        head = 2 if digits.startswith('02') else 3
+        return digits[:head] + '*' * (len(digits) - head - 4) + digits[-4:]
     return '*' * len(phone_str)
 
 # 3. 이메일 주소 마스킹 (ID 앞 3자리 유지, 나머지 마스킹, 도메인 유지)
@@ -34,17 +37,19 @@ def mask_bank_account(account_str: str) -> str:
         return account_str[:6] + '*' * (len(account_str) - 6)
     return '*' * len(account_str)
 
-# 5. 신용카드번호 마스킹 (9~12번째 3번째 구획 4자리 마스킹)
+# 5. 신용카드번호 마스킹 (ISMS-P 3.2.3 표시제한: 7~12번째 숫자 마스킹, 예: 4558-12**-****-3872)
 def mask_credit_card(card_str: str) -> str:
-    if '-' in card_str:
-        parts = card_str.split('-')
-        if len(parts) == 4:
-            parts[2] = '*' * len(parts[2])
-            return '-'.join(parts)
     digits = re.sub(r'\D', '', card_str)
-    if len(digits) == 16:
-        return digits[:8] + '****' + digits[12:]
-    return '*' * len(card_str)
+    if len(digits) != 16:
+        return '*' * len(card_str)
+    out, n = [], 0
+    for c in card_str:                       # 하이픈·띄어쓰기는 그대로 두고 숫자 자리만 센다
+        if c.isdigit():
+            n += 1
+            out.append('*' if 7 <= n <= 12 else c)
+        else:
+            out.append(c)
+    return ''.join(out)
 
 # 6. IP 주소 마스킹 (3, 4번째 옥텟 마스킹)
 def mask_ip(ip_str: str) -> str:

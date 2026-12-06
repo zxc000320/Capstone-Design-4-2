@@ -7,7 +7,8 @@
     - 김진웅: 2026-11-27부터 이어받아 수정·관리 (아래 "바뀐 점" 전부)
 
 detect_text(text) -> [{"type", "value", "start", "end"}, ...]
-    type: RRN, PHONE, EMAIL, BANK_ACCOUNT, CARD_NUMBER, IP_ADDRESS
+    type: RRN, PHONE, EMAIL, BANK_ACCOUNT, CARD_NUMBER, IP_ADDRESS,
+          CAR_NUMBER, BUSINESS_NUMBER, SECRET (2026-12-06 추가)
     (함수 이름·결과 형식·타입 이름은 처음 버전과 같다. 연결 코드와 마스킹 모듈이 이 형식을 쓴다.)
 
 박주아 최종 버전(6c722bd)에서 바뀐 점 (김진웅 수정)
@@ -20,7 +21,16 @@ detect_text(text) -> [{"type", "value", "start", "end"}, ...]
       "접수번호", "주문번호" 같은 말 바로 뒤의 번호는 제외.
       "계좌", "입금", 은행 이름 바로 뒤에서는 하이픈 없는 번호도 탐지
     - IP 주소: 각 자리가 0~255인 경우만
-    - 같은 위치를 여러 종류로 잡으면 하나만 남김 (주민번호 > 카드 > 전화 > 이메일 > IP > 계좌)
+    - 같은 위치를 여러 종류로 잡으면 하나만 남김
+      (비밀키 > 주민번호 > 카드 > 전화 > 사업자번호 > 이메일 > IP > 차량번호 > 계좌)
+
+2026-12-06 추가 (김진웅)
+    - 차량번호: 12가 3456, 123가4567 (번호판에 쓰는 한글만)
+    - 사업자등록번호: 123-45-67890 (국세청 검증번호 계산이 맞는 경우만)
+    - 비밀키(SECRET): 소스코드·설정파일에 하드코딩된 인증정보
+      AWS 액세스 키(AKIA…), 결제·API 키(sk_live_…, sk_test_…), GitHub 토큰(ghp_…),
+      구글 API 키(AIza…), 슬랙 토큰(xox…), 그리고 password·api_key·secret·token 등
+      이름 뒤에 = 또는 : 로 대입된 값
 """
 import re
 
@@ -39,7 +49,24 @@ PATTERNS = {
     "CARD_NUMBER": r"(?<![\d-])\d{4}([- ]?)\d{4}\1\d{4}\1\d{4}(?![\d-])",
     # IP 주소: 각 자리 0~255
     "IP_ADDRESS": rf"(?<![\d.]){_OCTET}(?:\.{_OCTET}){{3}}(?!\.?\d)",
+    # 차량번호: 2~3자리 숫자 + 번호판 한글 1자 + (공백) + 4자리
+    "CAR_NUMBER": r"(?<!\d)\d{2,3}[가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호]\s?\d{4}(?!\d)",
 }
+
+# 사업자등록번호 후보: 3-2-5자리 (검증번호는 아래 함수에서 확인)
+_BUSINESS_NUMBER = re.compile(r"(?<![\d-])\d{3}-\d{2}-\d{5}(?![\d-])")
+
+# 하드코딩된 비밀키: (패턴, 잡을 그룹 번호)
+_SECRETS = [
+    (re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"), 0),            # AWS 액세스 키
+    (re.compile(r"(?<![A-Za-z0-9])[sr]k_(?:live|test)_[0-9A-Za-z]{16,}"), 0),       # 결제·API 키
+    (re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[0-9A-Za-z]{36,}"), 0),                 # GitHub 토큰
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_\-]{35}"), 0),                     # 구글 API 키
+    (re.compile(r"(?<![A-Za-z0-9])xox[abprs]-[0-9A-Za-z-]{10,}"), 0),               # 슬랙 토큰
+    # password = "...", api_key: '...', SECRET_TOKEN=... 처럼 이름 뒤에 대입된 값
+    (re.compile(r"(?i)\b[\w.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token)[\w.-]*"
+                r"\s*[:=]\s*[\"']?([^\s\"',;]{6,})"), 1),
+]
 
 # 계좌번호 후보: 숫자 덩어리 3~4개를 하이픈으로 연결 (예: 110-123-456789, 123456-12-123456)
 _ACCOUNT_HYPHEN = re.compile(r"(?<![\d-])\d{2,6}(?:-\d{2,6}){2,3}(?![\d-])")
@@ -52,11 +79,12 @@ _BANKS = ("국민|신한|우리|하나|농협|기업|산업|수협|씨티|SC제�
 _ACCOUNT_CONTEXT = re.compile(rf"(계좌|입금|송금|이체|환불|{_BANKS})[^\n]{{0,15}}$")
 # 이 말이 번호 바로 앞에 있으면 계좌번호가 아니다
 _NOT_ACCOUNT_CONTEXT = re.compile(
-    r"(접수|주문|사건|문서|관리|송장|운송장|예약|신청|등록|일련|제품|모델|품목|티켓|요청|민원|결재|발급|회원|사번|학번)"
+    r"(접수|주문|사건|문서|관리|송장|운송장|예약|신청|등록|일련|제품|모델|품목|티켓|요청|민원|결재|발급|회원|사번|학번|사업자)"
     r"\s*(번호|No\.?|NO\.?)?\s*[:：]?\s*$")
 
 # 같은 위치를 여러 종류로 잡았을 때 남길 순서
-_PRIORITY = {"RRN": 6, "CARD_NUMBER": 5, "PHONE": 4, "EMAIL": 3, "IP_ADDRESS": 2, "BANK_ACCOUNT": 1}
+_PRIORITY = {"SECRET": 9, "RRN": 8, "CARD_NUMBER": 7, "PHONE": 6, "BUSINESS_NUMBER": 5,
+             "EMAIL": 4, "IP_ADDRESS": 3, "CAR_NUMBER": 2, "BANK_ACCOUNT": 1}
 
 _COMPILED = {t: re.compile(p) for t, p in PATTERNS.items()}
 
@@ -74,6 +102,26 @@ def _find_accounts(text):
             yield m
 
 
+def _valid_business_number(value):
+    """국세청 사업자등록번호 검증번호 계산"""
+    d = [int(c) for c in value.replace("-", "")]
+    weights = [1, 3, 7, 1, 3, 7, 1, 3, 5]
+    total = sum(a * b for a, b in zip(d[:9], weights)) + (d[8] * 5) // 10
+    return (10 - total % 10) % 10 == d[9]
+
+
+def _find_business_numbers(text):
+    for m in _BUSINESS_NUMBER.finditer(text):
+        if _valid_business_number(m.group()):
+            yield m
+
+
+def _find_secrets(text):
+    for pattern, group in _SECRETS:
+        for m in pattern.finditer(text):
+            yield m.start(group), m.end(group), m.group(group)
+
+
 def detect_text(text):
     """텍스트 내 개인정보 위치 및 값 탐지"""
     candidates = []
@@ -84,6 +132,11 @@ def detect_text(text):
     for match in _find_accounts(text):
         candidates.append({"type": "BANK_ACCOUNT", "value": match.group(),
                            "start": match.start(), "end": match.end()})
+    for match in _find_business_numbers(text):
+        candidates.append({"type": "BUSINESS_NUMBER", "value": match.group(),
+                           "start": match.start(), "end": match.end()})
+    for start, end, value in _find_secrets(text):
+        candidates.append({"type": "SECRET", "value": value, "start": start, "end": end})
 
     # 겹치는 탐지는 우선순위가 높고 긴 것 하나만 남긴다
     candidates.sort(key=lambda r: (_PRIORITY[r["type"]], r["end"] - r["start"]), reverse=True)

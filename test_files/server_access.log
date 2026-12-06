@@ -1,0 +1,5 @@
+2026-11-28 09:12:03 INFO  login success user=gasang.kim@example.com ip=203.0.113.77
+2026-11-28 09:12:41 WARN  password reset requested phone=010-9876-5432
+2026-11-28 09:13:05 INFO  refund account updated: 110-234-567890 (bank=SHINHAN)
+2026-11-28 09:14:22 ERROR payment failed card=4321-8765-2109-6543 ip=10.0.12.34
+2026-11-28 09:15:10 INFO  member verified rrn=950505-2345678

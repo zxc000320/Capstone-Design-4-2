@@ -31,7 +31,8 @@ from fileio.writer import write_file
 import adapters
 
 # 정형 정보: 정규식 결과를 우선한다
-STRUCTURED_TYPES = {"RRN", "PHONE", "EMAIL", "ACCOUNT", "CARD", "IP_ADDRESS"}
+STRUCTURED_TYPES = {"RRN", "PHONE", "EMAIL", "ACCOUNT", "CARD", "IP_ADDRESS",
+                    "CAR_NUMBER", "BUSINESS_NUMBER", "SECRET"}
 ENTITY_KEYS = ("seg_id", "start", "end", "type", "text", "source")
 # 결과 기본 저장 위치: 어디서 실행하든 저장소 맨 위 폴더의 output
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

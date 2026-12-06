@@ -47,17 +47,16 @@ class _RecordMasking:
 
 
 def test_masking_called_with_module_format():
+    """마스킹 모듈에 탐지 항목마다 모듈 형식(value 키, 모듈 타입 이름)으로 넘기는지"""
     segs = _seg("주민 990101-1234567, 계좌 110-123-456789")
     ents = merge_entities(adapters.detect_regex(segs), [])
     with _RecordMasking() as rec:
         out = adapters.apply_masking(segs, ents)
-    (text, results), = rec.calls
-    assert text == segs[0]["text"]
-    # 모듈이 쓰는 형식(value 키, 모듈 타입 이름)으로 넘겨야 함
-    assert sorted(r["type"] for r in results) == ["BANK_ACCOUNT", "RRN"], results
-    for r in results:
-        assert r["value"] == text[r["start"]:r["end"]]
-    assert out == [{**segs[0], "text": "MASKED"}]
+    assert sorted((r[0]["type"], t) for t, r in rec.calls) == \
+        [("BANK_ACCOUNT", "110-123-456789"), ("RRN", "990101-1234567")], rec.calls
+    for t, results in rec.calls:
+        assert results == [{"type": results[0]["type"], "value": t, "start": 0, "end": len(t)}]
+    assert out == [{**segs[0], "text": "주민 MASKED, 계좌 MASKED"}]
 
 
 def test_masking_skips_segments_without_entities():
@@ -65,8 +64,42 @@ def test_masking_skips_segments_without_entities():
     ents = merge_entities(adapters.detect_regex(segs), [])
     with _RecordMasking() as rec:
         out = adapters.apply_masking(segs, ents)
-    assert [t for t, _ in rec.calls] == ["전화 010-1234-5678"]   # 탐지 없는 줄은 모듈을 부르지 않음
-    assert [s["text"] for s in out] == ["개인정보 없음", "MASKED"]
+    assert [t for t, _ in rec.calls] == ["010-1234-5678"]   # 탐지 없는 줄은 모듈을 부르지 않음
+    assert [s["text"] for s in out] == ["개인정보 없음", "전화 MASKED"]
+
+
+def _run(text):
+    segs = _seg(text)
+    rx = adapters.detect_regex(segs)
+    return adapters.apply_masking(segs, merge_entities(rx, adapters.detect_ner(segs, rx)))[0]["text"]
+
+
+def test_card_spacing_kept():
+    out = _run("카드 4321 8765 2109 6543의 승인")
+    assert out == "카드 4321 87** **** 6543의 승인", out     # ISMS-P: 7~12번째, 띄어쓰기 유지
+
+
+def test_org_not_masked():
+    assert _run("한국은행 기준금리 발표") == "한국은행 기준금리 발표"
+    assert _run("고객센터로 문의하세요") == "고객센터로 문의하세요"
+
+
+def test_label_between_name_and_number():
+    assert _run("하이픈 없는 주민번호: 9505052345678").startswith("하이픈 없는 주민번호: ")
+    assert _run("김철수 010-1234-5678").startswith("김*수")         # 라벨 없이 붙은 번호 → 이름
+    assert _run("성명: 박서준").endswith("박*준")                   # 라벨 근거는 그대로
+
+
+def test_isms_p_display_limits():
+    """ISMS-P 3.2.3 표시제한 예시와 같은 위치를 가리는지"""
+    assert _run("연락처 010-1234-5678") == "연락처 010-****-5678"
+    assert _run("카드 4558-1234-5678-3872") == "카드 4558-12**-****-3872"
+
+
+def test_new_regex_types_masked():
+    for text, raw in [("차량 12가 3456", "12가 3456"), ("사업자등록번호 124-81-54325", "124-81-54325"),
+                      ('AWS_KEY = "AKIA3F7QZLM2XKPVD9WR"', "AKIA3F7QZLM2XKPVD9WR")]:
+        assert raw not in _run(text), text
 
 
 def test_every_type_has_masking_rule():

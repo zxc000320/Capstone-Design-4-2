@@ -111,5 +111,27 @@ class TestIP(unittest.TestCase):
         self.assertEqual(found("버전 1.2.3.4.5"), [])
 
 
+class TestAdded(unittest.TestCase):
+    """2026-12-06 추가: 차량번호, 사업자등록번호, 비밀키"""
+    def test_car_number(self):
+        self.assertEqual(found("차량: 12가 3456"), [("CAR_NUMBER", "12가 3456")])
+        self.assertEqual(found("123가4567 주차"), [("CAR_NUMBER", "123가4567")])
+
+    def test_business_number_checksum(self):
+        self.assertEqual(found("사업자등록번호 124-81-54325"), [("BUSINESS_NUMBER", "124-81-54325")])
+        self.assertEqual(found("사업자 123-45-67890"), [])   # 검증번호 불일치
+
+    def test_secrets(self):
+        self.assertEqual(found('AWS_ACCESS_KEY_ID = "AKIA3F7QZLM2XKPVD9WR"'),
+                         [("SECRET", "AKIA3F7QZLM2XKPVD9WR")])
+        self.assertEqual(found('api_key: "sk_live_9f2a7c41bd83e0a6"'),
+                         [("SECRET", "sk_live_9f2a7c41bd83e0a6")])
+        self.assertEqual(found("DB_PASSWORD=Sup3rS3cret!"), [("SECRET", "Sup3rS3cret!")])
+
+    def test_secret_needs_value(self):
+        self.assertEqual(found("password를 입력하세요"), [])
+        self.assertEqual(found("token = abc"), [])          # 6자 미만은 제외
+
+
 if __name__ == "__main__":
     unittest.main()
